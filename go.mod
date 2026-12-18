@@ -1,6 +1,6 @@
 module github.com/0xinterface/tentacles
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/actions/scaleset v0.5.0
