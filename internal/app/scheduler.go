@@ -21,10 +21,7 @@ const guaranteedSlots = 1
 // Capacity.MaxRunners the single authoritative ceiling for the host.
 func (d *daemon) reconcilePools(ctx context.Context) error {
 	for _, pool := range d.pools {
-		desired := pool.desired.Load()
-		live := len(pool.table.Active())
-		target := min(live, desired)
-		if err := pool.table.Ensure(ctx, target); err != nil {
+		if err := pool.table.StopSurplus(ctx, pool.desired.Load()); err != nil {
 			return fmt.Errorf("pool %q maintenance: %w", pool.cfg.ID, err)
 		}
 	}
@@ -33,15 +30,16 @@ func (d *daemon) reconcilePools(ctx context.Context) error {
 		return nil
 	}
 	live := d.allActive()
-	reclaimed, err := d.reclaimGuaranteed(ctx, live)
+	if err := d.reclaimGuaranteed(ctx, live); err != nil {
+		return err
+	}
+	total, err := d.distribute(ctx, len(d.allActive()), (*poolRuntime).belowGuarantee)
 	if err != nil {
 		return err
 	}
-	total, err := d.distribute(ctx, len(live)-reclaimed, (*poolRuntime).belowGuarantee)
-	if err != nil {
-		return err
-	}
-	_, err = d.distribute(ctx, total, func(*poolRuntime) bool { return true })
+	_, err = d.distribute(ctx, total, func(pool *poolRuntime) bool {
+		return !pool.belowGuarantee()
+	})
 	return err
 }
 
@@ -84,16 +82,19 @@ func (d *daemon) distribute(
 }
 
 // reclaimGuaranteed stops unclaimed slots of pools above the guaranteed
-// share so every starved pool can hold its own, and reports how many live
-// slots that freed. Busy slots are never stopped. Nothing is freed for a
-// pool whose next start is blocked anyway: its lender would only
-// re-provision the slot and lose it again on the next tick.
-func (d *daemon) reclaimGuaranteed(ctx context.Context, live []slot.Slot) (int, error) {
+// share so every starved pool can hold its own. Busy slots are never
+// stopped. Nothing is freed for a pool whose next start is blocked
+// anyway: its lender would only re-provision the slot and lose it again
+// on the next tick.
+func (d *daemon) reclaimGuaranteed(ctx context.Context, live []slot.Slot) error {
 	deficit := 0
 	for _, pool := range d.pools {
 		if d.starved(pool, live) {
 			deficit += guaranteedSlots - len(pool.table.Active())
 		}
+	}
+	if deficit == 0 {
+		return nil
 	}
 	// Free is negative while adopted busy jobs hold the host above its
 	// ceiling: lenders must first bring it back under before a borrower
@@ -111,15 +112,15 @@ func (d *daemon) reclaimGuaranteed(ctx context.Context, live []slot.Slot) (int, 
 		if lend <= 0 {
 			continue
 		}
-		if err := pool.table.Ensure(ctx, before-lend); err != nil {
-			return reclaimed, fmt.Errorf("pool %q maintenance: %w", pool.cfg.ID, err)
+		if err := pool.table.StopSurplus(ctx, before-lend); err != nil {
+			return fmt.Errorf("pool %q maintenance: %w", pool.cfg.ID, err)
 		}
 		if freed := before - len(pool.table.Active()); freed > 0 {
 			pool.log.Info("reclaimed unclaimed slots for a pool claiming its guaranteed share", "slots", freed)
 			reclaimed += freed
 		}
 	}
-	return reclaimed, nil
+	return nil
 }
 
 // starved reports whether pool has unmet demand yet holds fewer live
@@ -160,6 +161,7 @@ func (d *daemon) admissionGate(pool *poolRuntime, live []slot.Slot) bool {
 			break
 		}
 	}
+	charged := false
 	for _, runnerSlot := range live {
 		if !runnerSlot.State.Live() {
 			continue
@@ -176,10 +178,14 @@ func (d *daemon) admissionGate(pool *poolRuntime, live []slot.Slot) bool {
 		} else if firstSlot {
 			continue
 		}
+		charged = true
 		usedCores += cores
 		if memory > runnerSlot.CurrentMemBytes {
 			usedMemory += memory - runnerSlot.CurrentMemBytes
 		}
+	}
+	if !charged {
+		return true
 	}
 	cpuLimit := float64(d.numCPU()) * float64(d.cfg.Scaling.CPUTargetPercent) / 100
 	if usedCores > cpuLimit {

@@ -493,6 +493,39 @@ func TestTableShutdownStopsFreshIdleSlot(t *testing.T) {
 	}
 }
 
+// TestTableStopSurplusNeverStartsSlots: StopSurplus trims surplus eligible
+// slots down to desired while respecting the idle grace, and never starts
+// new slots when live is below desired.
+func TestTableStopSurplusNeverStartsSlots(t *testing.T) {
+	backend := &fakeBackend{}
+	tab, _, _ := newTestTable(t, backend, WithIdleGrace(0))
+	ctx := context.Background()
+
+	if err := tab.StopSurplus(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(tab.Active()) != 0 {
+		t.Fatalf("StopSurplus started slots from empty table: %v", slotIDs(tab.Active()))
+	}
+
+	if err := tab.Ensure(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := tab.StopSurplus(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	if len(tab.Active()) != 2 {
+		t.Fatalf("StopSurplus started a slot above live count: %v", slotIDs(tab.Active()))
+	}
+
+	if err := tab.StopSurplus(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := slotIDs(tab.Active()); fmt.Sprint(got) != fmt.Sprint([]ID{"0002"}) {
+		t.Fatalf("active after StopSurplus(1) = %v, want [0002]", got)
+	}
+}
+
 func TestTableObserveExitWipesEvenWhenDiagHookFails(t *testing.T) {
 	backend := &fakeBackend{}
 	tab, _, jitDir := newTestTable(t, backend, WithDiagHook(func(Slot) error {
