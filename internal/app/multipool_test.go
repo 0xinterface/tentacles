@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -358,8 +360,8 @@ func TestSchedulerRotatesStarvedPoolsOnOversubscribedHost(t *testing.T) {
 		pool.table.MarkBusy(pool.table.Active()[0].ID)
 	}
 
-	// org-a's only job finishes; org-c is still waiting.
-	poolA.desired.Store(0)
+	// org-a's job finishes while org-a still wants a slot and org-c is
+	// still waiting: the freed slot must rotate to org-c, not back to org-a.
 	if err := poolA.backend.Stop(context.Background(), poolA.table.Active()[0].Unit); err != nil {
 		t.Fatal(err)
 	}
@@ -368,6 +370,88 @@ func TestSchedulerRotatesStarvedPoolsOnOversubscribedHost(t *testing.T) {
 	}
 	reconcilePools(t, host)
 	assertLive(t, map[*poolRuntime]int{poolA: 0, poolB: 1, poolC: 1})
+}
+
+// When no pool is starved, reclaimGuaranteed must not touch pools even if
+// the host temporarily holds more live slots than capacity.max_runners.
+func TestSchedulerDoesNotReclaimWithoutStarvedPoolAboveCeiling(t *testing.T) {
+	host := schedulerHost(2)
+	mintedA, mintedB := 0, 0
+	poolA := scheduledPool(t, host, "org-a", &mintedA, slot.WithIdleGrace(0))
+	poolB := scheduledPool(t, host, "org-b", &mintedB, slot.WithIdleGrace(0))
+	poolA.desired.Store(2)
+	poolB.desired.Store(0)
+	host.pools = []*poolRuntime{poolA, poolB}
+	defer host.close()
+	defer host.shutdownSlots()
+
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 2, poolB: 0})
+
+	// Lower the host ceiling below the current live count with no starved pool.
+	host.cfg.Capacity.MaxRunners = 1
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 2, poolB: 0})
+}
+
+// A 0-slot pool held by the admission gate must only be attempted once per
+// reconcile tick so tentacles_admission_holds_total is not double-counted.
+func TestSchedulerCountsAdmissionHoldOncePerTick(t *testing.T) {
+	store, err := history.Open(filepath.Join(t.TempDir(), "history.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []history.Record{
+		{Pool: "org-a", WorkflowRef: "ci", CPUSeconds: 20, WallSeconds: 10, PeakMemBytes: 1 << 30, Sampled: true, At: time.Now()},
+		{Pool: "org-b", WorkflowRef: "ci", CPUSeconds: 20, WallSeconds: 10, PeakMemBytes: 1 << 30, Sampled: true, At: time.Now()},
+	} {
+		if err := store.Append(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := schedulerHost(4)
+	host.cfg.Scaling = config.Scaling{
+		AdmissionControl:    true,
+		CPUTargetPercent:    90,
+		MemoryMarginPercent: 20,
+	}
+	host.hist = store
+	host.numCPU = func() int { return 4 }
+	host.memAvailable = func() (uint64, error) { return 32 << 30, nil }
+	host.met.RegisterPool("org-a")
+	host.met.RegisterPool("org-b")
+
+	mintedA, mintedB := 0, 0
+	poolA := scheduledPool(t, host, "org-a", &mintedA, slot.WithIdleGrace(0))
+	var poolB *poolRuntime
+	poolB = scheduledPool(
+		t,
+		host,
+		"org-b",
+		&mintedB,
+		slot.WithIdleGrace(0),
+		slot.WithGate(func() bool { return host.admissionGate(poolB, host.allActive()) }),
+	)
+	poolA.desired.Store(1)
+	poolB.desired.Store(0)
+	host.pools = []*poolRuntime{poolA, poolB}
+	defer host.close()
+	defer host.shutdownSlots()
+
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 1, poolB: 0})
+	poolA.table.MarkBusy(poolA.table.Active()[0].ID)
+
+	poolB.desired.Store(1)
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 1, poolB: 0})
+
+	response := httptest.NewRecorder()
+	host.met.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	want := `tentacles_admission_holds_total{pool="org-b"} 1`
+	if !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("want %s, got:\n%s", want, response.Body.String())
+	}
 }
 
 func TestSchedulerRetriesCleanupWithoutDemand(t *testing.T) {

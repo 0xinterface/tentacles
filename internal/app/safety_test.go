@@ -118,6 +118,33 @@ func TestAdmissionFirstSlotIgnoresOtherPoolsReservations(t *testing.T) {
 	}
 }
 
+// Even if a pool's single-job CPU prediction exceeds the host target, a
+// warm idle runner in another pool must not deadlock its first slot while
+// no jobs are actually running.
+func TestAdmissionFirstSlotAdmittedWithOnlyOtherUnclaimedSlots(t *testing.T) {
+	host, pool := admissionFixture(t, history.Record{
+		WorkflowRef:  "ci",
+		CPUSeconds:   39,
+		WallSeconds:  10,
+		PeakMemBytes: 1 << 30,
+		Sampled:      true,
+		At:           time.Now(),
+	}, 100<<30)
+	other := slot.Slot{
+		Pool:             "org-other",
+		State:            slot.StateIdle,
+		ReservedCores:    1,
+		ReservedMemBytes: 1 << 30,
+	}
+	if !host.admissionGate(pool, []slot.Slot{other}) {
+		t.Fatal("another pool's warm idle runner deadlocked the pool's first slot on an idle host")
+	}
+	busy := slot.Slot{Pool: "org-other", State: slot.StateBusy, WorkflowRef: "ci"}
+	if host.admissionGate(pool, []slot.Slot{busy}) {
+		t.Fatal("admitted beyond CPU budget while another pool is busy")
+	}
+}
+
 func TestFailureDoesNotImmediatelyRequeue(t *testing.T) {
 	host := &daemon{
 		met:     metrics.NewRegistry(),

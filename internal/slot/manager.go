@@ -402,6 +402,21 @@ func (t *Table) Ensure(ctx context.Context, desired int) error {
 	return ctx.Err()
 }
 
+// StopSurplus retries pending cleanups and stops surplus eligible slots
+// above desired (oldest first, respecting idle and acquire graces, never
+// busy slots). Unlike Ensure, it never starts new slots.
+func (t *Table) StopSurplus(ctx context.Context, desired int) error {
+	select {
+	case t.ops <- struct{}{}:
+		defer func() { <-t.ops }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	t.retryCleanup(ctx)
+	t.stopSurplusContext(ctx, desired, false)
+	return ctx.Err()
+}
+
 // Shutdown stops every eligible slot immediately, bypassing the idle
 // grace: the daemon is going away, so an in-flight assignment can no
 // longer be honored through this table and a freshly idle slot loses its
