@@ -215,6 +215,9 @@ func TestSchedulerReclaimsUnclaimedSlotForGuaranteedShare(t *testing.T) {
 	poolB.recordAcquireFailure()
 	reconcilePools(t, host)
 	assertLive(t, map[*poolRuntime]int{poolA: 2, poolB: 0})
+	if mintedA != 2 {
+		t.Fatalf("org-a recycled a slot for a borrower in backoff: minted=%d", mintedA)
+	}
 
 	if !poll(t, 5*time.Second, func() bool { return poolB.acquireRetryWait() == 0 }) {
 		t.Fatal("org-b acquire backoff never lifted")
@@ -314,8 +317,57 @@ func TestSchedulerReclaimsOnlyForBorrowerTheGateAdmits(t *testing.T) {
 			poolB.desired.Store(1)
 			reconcilePools(t, host)
 			assertLive(t, map[*poolRuntime]int{poolA: tc.wantA, poolB: tc.wantB})
+			if tc.wantB == 0 && mintedA != 2 {
+				t.Fatalf("org-a recycled a slot for a borrower the gate holds: minted=%d", mintedA)
+			}
 		})
 	}
+}
+
+// Slots left once every pool holds its guaranteed share go round-robin.
+func TestSchedulerSharesRemainingSlotsRoundRobin(t *testing.T) {
+	host := schedulerHost(4)
+	mintedA, mintedB := 0, 0
+	poolA := scheduledPool(t, host, "org-a", &mintedA, slot.WithIdleGrace(0))
+	poolB := scheduledPool(t, host, "org-b", &mintedB, slot.WithIdleGrace(0))
+	host.pools = []*poolRuntime{poolA, poolB}
+	defer host.close()
+	defer host.shutdownSlots()
+
+	poolA.desired.Store(3)
+	poolB.desired.Store(3)
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 2, poolB: 2})
+}
+
+// A host with fewer slots than pools hands a freed slot to the pool that
+// is still waiting, so every organization takes its turn.
+func TestSchedulerRotatesStarvedPoolsOnOversubscribedHost(t *testing.T) {
+	host := schedulerHost(2)
+	mintedA, mintedB, mintedC := 0, 0, 0
+	poolA := scheduledPool(t, host, "org-a", &mintedA, slot.WithIdleGrace(0))
+	poolB := scheduledPool(t, host, "org-b", &mintedB, slot.WithIdleGrace(0))
+	poolC := scheduledPool(t, host, "org-c", &mintedC, slot.WithIdleGrace(0))
+	host.pools = []*poolRuntime{poolA, poolB, poolC}
+	defer host.close()
+	defer host.shutdownSlots()
+
+	reconcilePools(t, host) // every pool wants one slot; the host has two
+	assertLive(t, map[*poolRuntime]int{poolA: 1, poolB: 1, poolC: 0})
+	for _, pool := range []*poolRuntime{poolA, poolB} {
+		pool.table.MarkBusy(pool.table.Active()[0].ID)
+	}
+
+	// org-a's only job finishes; org-c is still waiting.
+	poolA.desired.Store(0)
+	if err := poolA.backend.Stop(context.Background(), poolA.table.Active()[0].Unit); err != nil {
+		t.Fatal(err)
+	}
+	if !poll(t, 5*time.Second, func() bool { return len(poolA.table.Active()) == 0 }) {
+		t.Fatal("org-a slot never exited")
+	}
+	reconcilePools(t, host)
+	assertLive(t, map[*poolRuntime]int{poolA: 0, poolB: 1, poolC: 1})
 }
 
 func TestSchedulerRetriesCleanupWithoutDemand(t *testing.T) {

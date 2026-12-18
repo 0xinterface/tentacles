@@ -73,11 +73,11 @@ func (d *daemon) distribute(
 			return total, fmt.Errorf("pool %q scale up: %w", pool.cfg.ID, err)
 		}
 		gained := len(pool.table.Active()) - before
-		if gained == 0 {
+		total += gained
+		if gained <= 0 {
 			withoutProgress++
 			continue
 		}
-		total += gained
 		withoutProgress = 0
 	}
 	return total, nil
@@ -95,7 +95,10 @@ func (d *daemon) reclaimGuaranteed(ctx context.Context, live []slot.Slot) (int, 
 			deficit += guaranteedSlots - len(pool.table.Active())
 		}
 	}
-	free := max(d.cfg.Capacity.MaxRunners-len(live), 0)
+	// Free is negative while adopted busy jobs hold the host above its
+	// ceiling: lenders must first bring it back under before a borrower
+	// fits.
+	free := d.cfg.Capacity.MaxRunners - len(live)
 	needed := max(deficit-free, 0)
 	reclaimed := 0
 	for i := range d.pools {
@@ -149,7 +152,7 @@ func (d *daemon) admissionGate(pool *poolRuntime, live []slot.Slot) bool {
 	usedMemory := candidateMemory
 	// A pool without a live slot is claiming its guaranteed share. Other
 	// pools' unclaimed slots are reservations, not load, and the scheduler
-	// reclaims them for this start, so they are not charged against it.
+	// may reclaim them for this start, so they are not charged against it.
 	firstSlot := true
 	for _, runnerSlot := range live {
 		if runnerSlot.Pool == pool.cfg.ID && runnerSlot.State.Live() {
