@@ -137,9 +137,9 @@ The real GitHub canary, full service cold boot with App credentials, and
 
 ## Release maintenance
 
-The runner 2.337.0 linux-x64 checksum is
-`70920811a4f8ad4328818682bca5c6469c1c942fab52448868071d0063816613`,
-verified from the [official release API](https://api.github.com/repos/actions/runner/releases/tags/v2.337.0).
+The runner 2.339.1 linux-x64 checksum is
+`54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f`,
+verified from the [official release API](https://api.github.com/repos/actions/runner/releases/tags/v2.339.1).
 Go follows the `go.mod` directive (currently 1.27.5; `actions/scaleset`
 v0.5.0 requires at least 1.27.3); see [Go release downloads](https://go.dev/dl/).
 

@@ -218,7 +218,7 @@ sudo ./scripts/install-host-deps.sh
 The script installs `libicu` with distro detection, `libkrb5-3`, `zlib1g`,
 `curl`, `ca-certificates`, `jq`, and `git`. It is idempotent but covers only
 part of the runner's dependencies. The pinned release's
-[official dependency installer](https://github.com/actions/runner/blob/v2.337.0/src/Misc/layoutbin/installdependencies.sh)
+[official dependency installer](https://github.com/actions/runner/blob/v2.339.1/src/Misc/layoutbin/installdependencies.sh)
 also handles SSL and LTTng packages; run it from the verified payload
 before the first job, as shown below.
 

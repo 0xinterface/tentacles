@@ -95,7 +95,7 @@ cfg, err := c.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSett
 // cfg.EncodedJITConfig — secret; cfg.Runner.ID/Name
 ```
 
-## How run.sh consumes JIT (pinned runner 2.337.x)
+## How run.sh consumes JIT (pinned runner 2.339.x)
 
 The official agent only supports `./run.sh --jitconfig <encoded-value>` —
 value as argv. There is no `--jitconfig-file` flag and no env-var input on
@@ -111,7 +111,7 @@ source-to-unit delivery; the final runner interface still requires argv.
 The process backend uses a separate private runner-owned copy inside the
 slot. Both source and copy are unlinked during the appropriate teardown.
 
-Source: [official run.sh](https://github.com/actions/runner/blob/v2.337.0/src/Misc/layoutroot/run.sh).
+Source: [official run.sh](https://github.com/actions/runner/blob/v2.339.1/src/Misc/layoutroot/run.sh).
 
 ## systemd API choice
 

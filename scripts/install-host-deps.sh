@@ -2,7 +2,7 @@
 # install-host-deps.sh — one-time host dependencies for tentacles (Debian).
 #
 # Installs the official GitHub Actions runner Linux dependencies for the
-# pinned runner line (2.337.x) on Debian-family hosts, plus the bootstrap
+# pinned runner line (2.339.x) on Debian-family hosts, plus the bootstrap
 # tools the host needs (curl, ca-certificates, jq, git).
 #
 # Idempotent: safe to re-run; apt-get skips already-installed packages.
@@ -11,7 +11,7 @@
 #     sudo ./scripts/install-host-deps.sh
 set -eu
 
-RUNNER_VERSION="${RUNNER_VERSION:-2.337.0}"
+RUNNER_VERSION="${RUNNER_VERSION:-2.339.1}"
 
 die() {
     echo "install-host-deps: error: $*" >&2
@@ -22,7 +22,7 @@ die() {
 
 # The libicu package name varies by distro release. Probe the primary
 # candidate for this host, then fall back through the known set for the
-# 2.337 runner line until apt-cache resolves one.
+# 2.339 runner line until apt-cache resolves one.
 pick_icu() {
     # shellcheck disable=SC1091
     . /etc/os-release 2>/dev/null || true
@@ -72,7 +72,7 @@ echo "    The extracted runner payload for v$RUNNER_VERSION also ships"
 echo "    bin/installdependencies.sh (run once per host/version as root,"
 echo "    e.g. sudo /var/lib/tentacles/template/bin/installdependencies.sh)."
 echo "    It covers the same base deps; this script is the idempotent"
-echo "    host-level alternative for the pinned 2.337 line."
+echo "    host-level alternative for the pinned 2.339 line."
 echo
 echo "    Next steps: create the unprivileged gha-runner user and the"
 echo "    /etc/tentacles, /var/lib/tentacles, /var/cache/tentacles,"
