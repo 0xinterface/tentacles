@@ -42,9 +42,9 @@ jobs:
       - name: dashboard JSON
         run: jq empty grafana/*.json
       - name: workflow syntax
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - name: vulnerability scan
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   test:
     runs-on: ubuntu-24.04
