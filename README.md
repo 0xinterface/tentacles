@@ -252,7 +252,7 @@ writable paths to match. Run the official payload's
 
 ### 3. Install and configure
 
-Go 1.27.4 or a newer supported patch release (see `go.mod`). The current
+Go 1.27.5 or a newer supported patch release (see `go.mod`). The current
 distribution path is `go install`; there are no packaged release artifacts:
 
 ```sh
