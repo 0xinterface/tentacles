@@ -806,8 +806,8 @@ go test -race ./...
 go install ./cmd/tentacles
 for script in scripts/*.sh testdata/fake-runner/*.sh; do sh -n "$script" || exit; done
 jq empty grafana/*.json
-go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 go run ./cmd/tentacles --config configs/config.example.yaml --dry-run
 ```
 
