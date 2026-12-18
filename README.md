@@ -57,7 +57,7 @@ flowchart TD
     subgraph host["Single Linux host"]
         subgraph daemon["tentacles.service — root supervisor"]
             listeners["Pool adapters and listeners<br/>One App installation per pool"]
-            scheduler["Host scheduler<br/>Per-pool bounds · global ceiling · round-robin"]
+            scheduler["Host scheduler<br/>Guaranteed share · global ceiling · round-robin"]
             slots["Namespaced slot tables and exit watchers<br/>Admission · retries · cleanup"]
             template[("Shared payload template<br/>Writable only by the supervisor")]
 
@@ -91,8 +91,9 @@ caches across pools.
   lifecycle messages affect only the matching pool.
 - Pool demand is clamped to `pools[].capacity.min_runners` and
   `pools[].capacity.max_runners`. The host scheduler then allocates available
-  slots round-robin without starting above `capacity.max_runners`. Busy
-  runners are preserved even when demand falls.
+  slots without starting above `capacity.max_runners`: every pool with unmet
+  demand gets one slot before any pool gets a second, and the rest is shared
+  round-robin. Busy runners are preserved even when demand falls.
 - A slot is a `systemd-run` transient unit named
   `tentacle-<pool>-<id>.service`. Its state, diagnostics, and JIT source are
   rooted under pool-qualified directories. The root supervisor writes a
@@ -351,7 +352,7 @@ strict: an unknown key is a startup error, not a silent no-op.
 | `pools[].scale_set.name` | required | valid Actions label; this is `runs-on` |
 | `pools[].scale_set.runner_group` | `Default` | resolved within that pool's scope |
 | `pools[].scale_set.extra_labels` | `[]` | applied at scale-set creation |
-| `pools[].capacity.min_runners` | `0` | pool floor; all floors together must fit the host ceiling |
+| `pools[].capacity.min_runners` | `0` | pool floor; all floors together must fit the host ceiling; idle runners above a pool's guaranteed share may be lent to another pool |
 | `pools[].capacity.max_runners` | required | pool demand ceiling; must not exceed the host ceiling |
 | `capacity.max_runners` | required | hard host allocation ceiling across pools; compiled limit 32 |
 | `capacity.job_cpu_quota_percent` | required | per-slot systemd `CPUQuota`, e.g. 400 |
@@ -443,13 +444,26 @@ only works after `eval "$(mise activate bash)"`, fix this file instead.
 - `min_runners: 1` targets one runner for that pool. A busy runner satisfies
   the floor; it does not add another idle runner. With zero floors, no
   outstanding jobs, and successful cleanup, the host scales to zero.
-- Reconciliation first removes per-pool surplus, then allocates free host
-  slots round-robin among pools with unmet demand. Starts are serialized and a
-  provisioning slot counts immediately, so allocation cannot overshoot the
-  host `capacity.max_runners`. If combined demand exceeds the host ceiling,
+- Reconciliation first removes per-pool surplus, then fills every pool's
+  guaranteed share before allocating the remaining host slots round-robin
+  among pools with unmet demand. Starts are serialized and a
+  provisioning slot counts immediately, so allocation cannot overshoot the host
+  `capacity.max_runners`. If combined demand exceeds the host ceiling,
   remaining demand stays queued at GitHub. Adopted busy jobs are preserved
   even when a reduced configuration temporarily leaves the host above its
   ceiling.
+- **Guaranteed share**: each pool with unmet demand may count on one host
+  slot. It is offered the next free slot before any pool that already holds
+  one, and while the host is at `capacity.max_runners` the other pools lend it
+  their unclaimed slots: `idle` once past the idle grace, or `starting` once
+  past the acquire grace, the same eligibility as surplus scale-down. One
+  organization's backlog or warm pool (`min_runners` above one) therefore
+  cannot hold the host against another organization's queued jobs. Busy
+  runners are never lent, so a job queued behind a host full of busy runners
+  still waits for the next exit; the guarantee decides which pool gets that
+  exit. Nothing is lent to a pool in acquisition backoff or held by the
+  admission gate. A host with fewer slots than pools serves starved pools in
+  round-robin order as slots free.
 - Scale-down is pool-local and stops the oldest eligible slots: `idle` once
   past the idle grace, or `starting` once past the acquire grace. Busy slots
   are never stopped. The idle grace (default 30s) covers the window where
@@ -467,10 +481,13 @@ only works after `eval "$(mise activate bash)"`, fix this file instead.
   the last sample; short jobs may have no resource sample at all. Before
   starting a slot, the gate predicts the cost of all live runners across
   every pool plus the incoming runner. If that exceeds the CPU target or
-  available-memory budget, the start is held. Queue hints refine only the
-  requesting pool's unclaimed reservations; predictions fall back from the
-  exact pool/workflow to that pool's average, then the host average. Queue
-  hints expire after ten minutes and are bounded to 1,024 refs per pool.
+  available-memory budget, the start is held. A pool's first slot is not
+  charged for other pools' unclaimed runners, so their reservations cannot
+  hold a guaranteed share; busy runners always count. Queue hints refine
+  only the requesting pool's unclaimed reservations; predictions fall back
+  from the exact pool/workflow to that pool's average, then the host
+  average. Queue hints expire after ten minutes and are bounded to 1,024
+  refs per pool.
   Memory is charged as predicted growth above sampled current usage because
   `MemAvailable` already excludes resident pages. The gate stays inert
   without sampled history and always admits the first runner on an idle host.
@@ -713,7 +730,10 @@ Debugging recipes:
 - A warm pool is missing: check
   `tentacles_actual_runners{pool="<pool>",state="idle"}` and the same pool's
   busy count. Then check its acquire failures and admission holds. The host
-  may be full because another pool is using `capacity.max_runners`.
+  may be full because another pool is using `capacity.max_runners`. A pool
+  with queued jobs and no runner is owed its guaranteed share: the next slot
+  another pool leaves unclaimed is reclaimed for it (`reclaimed unclaimed
+  slots` log line).
 - A unit leaked: run
   `systemctl list-units --all 'tentacle-<pool>-*.service'` and inspect
   `/var/lib/tentacles/pools/<pool>/slots/`. Pool-qualified boot adoption scans
@@ -812,13 +832,14 @@ go run ./cmd/tentacles --config configs/config.example.yaml --dry-run
 ```
 
 The app tests cover end-to-end scale-up, JIT delivery, diagnostics, scale-down,
-warm-pool replenishment, all-pool readiness, round-robin host allocation, the
-global ceiling, and pool namespace separation. CI has independent checks,
-race-test, and Linux integration jobs on Ubuntu 24.04. They cover module
-tidiness, formatting, vet, shell and JSON syntax, workflow linting,
-vulnerability scanning, installation, example validation, privileged identity,
-real systemd behavior, and the shipped service unit. CI does not build release
-artifacts or test unsupported operating systems.
+warm-pool replenishment, all-pool readiness, the per-pool guaranteed share,
+round-robin host allocation, the global ceiling, and pool namespace
+separation. CI has independent checks, race-test, and Linux integration jobs
+on Ubuntu 24.04. They cover module tidiness, formatting, vet, shell and JSON
+syntax, workflow linting, vulnerability scanning, installation, example
+validation, privileged identity, real systemd behavior, and the shipped
+service unit. CI does not build release artifacts or test unsupported
+operating systems.
 
 Before trusting the host with real workloads, run the live integration
 checks against a real App and disposable repository, followed by a
@@ -874,8 +895,8 @@ pending live verification.
 5. With all pool floors at zero, no assigned jobs, and successful cleanup,
    there are zero `run.sh` processes and zero pool slot directories.
 6. Combined live allocation never exceeds host `capacity.max_runners`;
-   available slots are shared round-robin among pools with unmet bounded
-   demand. (Tested.)
+   every pool with unmet bounded demand holds one slot before any pool gets
+   a second, and the remaining slots are shared round-robin. (Tested.)
 7. Every runner gets a pool-qualified unit, state directory, JIT source, and
    diagnostic destination. Boot discovery cannot adopt another pool's unit.
    (Tested.)

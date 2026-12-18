@@ -87,6 +87,37 @@ func TestAdmissionDoesNotDoubleCountResidentMemory(t *testing.T) {
 	}
 }
 
+// A pool's first slot is its guaranteed share: another pool's unclaimed
+// reservation must not hold it, while busy runners and the pool's own
+// reservations are still charged.
+func TestAdmissionFirstSlotIgnoresOtherPoolsReservations(t *testing.T) {
+	host, pool := admissionFixture(t, history.Record{
+		WorkflowRef:  "ci",
+		CPUSeconds:   20,
+		WallSeconds:  10,
+		PeakMemBytes: 1 << 30,
+		Sampled:      true,
+		At:           time.Now(),
+	}, 100<<30)
+	other := slot.Slot{
+		Pool:             "org-other",
+		State:            slot.StateIdle,
+		ReservedCores:    2,
+		ReservedMemBytes: 1 << 30,
+	}
+	if !host.admissionGate(pool, []slot.Slot{other}) {
+		t.Fatal("another pool's unclaimed reservation held the pool's first slot")
+	}
+	own := slot.Slot{Pool: testPoolID, State: slot.StateIdle}
+	if host.admissionGate(pool, []slot.Slot{other, own}) {
+		t.Fatal("another pool's reservation went uncharged once the pool holds a slot")
+	}
+	busy := slot.Slot{Pool: "org-other", State: slot.StateBusy, WorkflowRef: "ci"}
+	if host.admissionGate(pool, []slot.Slot{busy}) {
+		t.Fatal("another pool's busy runner went uncharged against the first slot")
+	}
+}
+
 func TestFailureDoesNotImmediatelyRequeue(t *testing.T) {
 	host := &daemon{
 		met:     metrics.NewRegistry(),

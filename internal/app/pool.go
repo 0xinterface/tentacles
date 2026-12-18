@@ -323,3 +323,10 @@ func (p *poolRuntime) acquireRetryWait() time.Duration {
 	defer p.retryMu.Unlock()
 	return max(0, time.Until(p.retryAfter))
 }
+
+// belowGuarantee reports whether pool has unmet demand while holding
+// fewer live slots than its guaranteed host share.
+func (p *poolRuntime) belowGuarantee() bool {
+	live := len(p.table.Active())
+	return live < guaranteedSlots && live < p.desired.Load()
+}

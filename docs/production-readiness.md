@@ -121,8 +121,10 @@ The real GitHub canary, full service cold boot with App credentials, and
    shared caches, a `setup-*` tool landing inside `RUNNER_TOOL_CACHE`, and
    denial of template/App-key/JIT-source reads or writes.
    Confirm exactly one job per runner and private diagnostics after exit.
-3. Queue a burst beyond capacity. Check hard cap, resource reservations,
-   admission-hold counter, and eventual service of queued work.
+3. Queue a burst beyond capacity on one pool, then a job on an idle pool.
+   Check hard cap, resource reservations, admission-hold counter, that the
+   idle pool's job starts on the next freed or reclaimed slot, and eventual
+   service of queued work.
 4. Restart the supervisor during a long job. Confirm the same job continues,
    the slot is adopted as busy, and no duplicate runner is registered.
 5. Interrupt GitHub connectivity/JIT issuance and systemd command observation
